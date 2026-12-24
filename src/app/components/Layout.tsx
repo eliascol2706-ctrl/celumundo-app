@@ -1,5 +1,6 @@
 import { Suspense, useMemo } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router';
+import { toast } from 'sonner';
 import {
   LayoutDashboard,
   Package,
@@ -38,7 +39,7 @@ import {
   BookOpen
 } from 'lucide-react';
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { getCurrentUser, logoutUser, getSession, searchProductsForInvoice, type Product, type User, getUsersFromDB, updateUserCredentials, checkUsernameExists, addUser, deleteUser, saveSession, canCreateInvoice, supabase } from '../lib/supabase';
+import { getCurrentUser, logoutUser, getSession, searchProductsForInvoice, type Product, type User, getUsersFromDB, updateUserCredentials, addUser, addAdminUser, scopeInvoices, deleteUser, saveSession, canCreateInvoice, supabase } from '../lib/supabase';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Button } from '../components/ui/button';
@@ -164,6 +165,7 @@ export function Layout() {
   const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
   const [adminUsername, setAdminUsername] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
+  const [currentAdminPassword, setCurrentAdminPassword] = useState("");
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [showAdminPassword, setShowAdminPassword] = useState(false);
 
@@ -179,6 +181,13 @@ export function Layout() {
   const [editSellerPassword, setEditSellerPassword] = useState("");
   const [showEditSellerPassword, setShowEditSellerPassword] = useState(false);
   const [isSavingSeller, setIsSavingSeller] = useState(false);
+
+  // Alta de administradores adicionales
+  const [showAddAdminForm, setShowAddAdminForm] = useState(false);
+  const [newAdminUsername, setNewAdminUsername] = useState("");
+  const [newAdminPassword, setNewAdminPassword] = useState("");
+  const [newAdminOwnPassword, setNewAdminOwnPassword] = useState("");
+  const [isAddingAdmin, setIsAddingAdmin] = useState(false);
 
   // Estados para configuración de impresoras
   const [thermalPrinter, setThermalPrinter] = useState("");
@@ -211,20 +220,23 @@ export function Layout() {
     if (!settingsDialogOpen || !session) return;
     loadPrinterConfig();
     if (currentUser?.role === 'admin') {
-      loadUsers();
+      void loadUsers();
+      setAdminPassword('');
+      setCurrentAdminPassword('');
+      setEditSellerPassword('');
+      setEditingSeller(null);
+      setNewSellerPassword('');
     }
   }, [settingsDialogOpen]);
 
   const loadUsers = async () => {
-    if (!session) return;
-    const users = await getUsersFromDB(session.company);
-
-    const admin = users.find(u => u.role === 'admin');
-    const sellers = users.filter(u => u.role === 'seller');
-
-    setAdminUsername(admin?.username || '');
-    setAdminPassword(admin?.password || '');
-    setAllSellers(sellers);
+    setAdminUsername(getCurrentUser()?.username || '');
+    try {
+      setAllSellers((await getUsersFromDB()).filter(u => u.role === 'seller'));
+    } catch (error) {
+      setAllSellers([]);
+      toast.error(error instanceof Error ? error.message : 'No se pudieron cargar los usuarios.');
+    }
   };
 
   const loadPrinterConfig = async () => {
@@ -261,51 +273,30 @@ export function Layout() {
   };
 
   const handleSaveSettings = async () => {
-    if (!session || !currentUser) return;
+    const activeSession = getSession();
+    if (!activeSession?.user.id || activeSession.user.role !== 'admin') return;
 
     setIsSavingSettings(true);
 
     try {
-      const users = await getUsersFromDB(session.company);
-      const admin = users.find(u => u.role === 'admin');
-
-      if (!adminUsername.trim()) {
-        alert('El nombre de usuario del administrador no puede estar vacío');
-        setIsSavingSettings(false);
+      const username = adminUsername.trim();
+      if (!username) {
+        alert('El nombre de usuario del administrador no puede estar vacío.');
         return;
       }
 
-      if (!adminPassword.trim()) {
-        alert('La contraseña del administrador no puede estar vacía');
-        setIsSavingSettings(false);
-        return;
-      }
-
-      if (admin && adminUsername !== admin.username) {
-        const usernameExists = await checkUsernameExists(adminUsername, session.company, admin.id);
-        if (usernameExists) {
-          alert('El nombre de usuario del administrador ya existe. Por favor elige otro.');
-          setIsSavingSettings(false);
+      if (username !== activeSession.user.username || adminPassword) {
+        if (!currentAdminPassword) {
+          alert('Escribe tu contraseña actual para cambiar tus credenciales.');
           return;
         }
-      }
-
-      if (admin) {
-        const adminSuccess = await updateUserCredentials(admin.id, {
-          username: adminUsername,
-          password: adminPassword
+        await updateUserCredentials(activeSession.user.id, {
+          username,
+          password: adminPassword || undefined,
+          currentPassword: currentAdminPassword,
         });
-
-        if (!adminSuccess) {
-          alert('Error al actualizar las credenciales del administrador');
-          setIsSavingSettings(false);
-          return;
-        }
-      }
-
-      if (admin && currentUser.id === admin.id && adminUsername !== admin.username) {
-        const updatedUser = { ...currentUser, username: adminUsername };
-        saveSession({ user: updatedUser, company: session.company });
+        saveSession({ ...activeSession, user: { ...activeSession.user, username } });
+        setAdminPassword('');
       }
 
       try {
@@ -324,10 +315,36 @@ export function Layout() {
       alert('✅ Configuración guardada exitosamente');
       setSettingsDialogOpen(false);
     } catch (error) {
-      console.error('❌ Error saving settings:', error);
       alert(`Error al guardar la configuración: ${error instanceof Error ? error.message : 'Error desconocido'}`);
     } finally {
+      setCurrentAdminPassword('');
       setIsSavingSettings(false);
+    }
+  };
+
+  const handleAddAdmin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (isAddingAdmin) return;
+    if (!newAdminUsername.trim() || !newAdminPassword || !newAdminOwnPassword) {
+      toast.error('Completa el usuario, la contraseña del nuevo administrador y tu contraseña.');
+      return;
+    }
+    setIsAddingAdmin(true);
+    try {
+      const created = await addAdminUser({
+        username: newAdminUsername.trim(),
+        password: newAdminPassword,
+        currentPassword: newAdminOwnPassword,
+      });
+      toast.success(`Administrador "${created.username}" creado. Sus ventas se mantienen separadas de las tuyas.`);
+      setNewAdminUsername('');
+      setShowAddAdminForm(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudo crear el administrador.');
+    } finally {
+      setNewAdminPassword('');
+      setNewAdminOwnPassword('');
+      setIsAddingAdmin(false);
     }
   };
 
@@ -344,31 +361,17 @@ export function Layout() {
 
     setIsAddingSeller(true);
     try {
-      const usernameExists = await checkUsernameExists(newSellerUsername.trim(), session.company);
-      if (usernameExists) {
-        alert('El nombre de usuario ya existe. Por favor elige otro.');
-        return;
-      }
-
       const newUser = await addUser({
         username: newSellerUsername.trim(),
-        password: newSellerPassword.trim(),
-        role: 'seller',
-        company: session.company,
+        password: newSellerPassword,
       });
-
-      if (newUser) {
-        setAllSellers(prev => [...prev, newUser]);
-        setNewSellerUsername('');
-        setNewSellerPassword('');
-        setShowAddSellerForm(false);
-        alert(`✅ Vendedor "${newUser.username}" creado exitosamente`);
-      } else {
-        alert('Error al crear el vendedor');
-      }
+      setAllSellers(prev => [...prev, newUser]);
+      setNewSellerUsername('');
+      setNewSellerPassword('');
+      setShowAddSellerForm(false);
+      alert(`Vendedor "${newUser.username}" creado exitosamente`);
     } catch (error) {
-      console.error('Error adding seller:', error);
-      alert('Error al crear el vendedor');
+      alert(error instanceof Error ? error.message : 'Error al crear el vendedor.');
     } finally {
       setIsAddingSeller(false);
     }
@@ -380,39 +383,20 @@ export function Layout() {
       alert('El nombre de usuario no puede estar vacío');
       return;
     }
-    if (!editSellerPassword.trim()) {
-      alert('La contraseña no puede estar vacía');
-      return;
-    }
-
     setIsSavingSeller(true);
     try {
-      if (editSellerUsername !== editingSeller.username) {
-        const usernameExists = await checkUsernameExists(editSellerUsername.trim(), session.company, editingSeller.id);
-        if (usernameExists) {
-          alert('El nombre de usuario ya existe. Por favor elige otro.');
-          return;
-        }
-      }
-
-      const success = await updateUserCredentials(editingSeller.id, {
+      await updateUserCredentials(editingSeller.id, {
         username: editSellerUsername.trim(),
-        password: editSellerPassword.trim(),
+        password: editSellerPassword || undefined,
       });
 
-      if (success) {
-        setAllSellers(prev => prev.map(s =>
-          s.id === editingSeller.id
-            ? { ...s, username: editSellerUsername.trim(), password: editSellerPassword.trim() }
-            : s
-        ));
-        setEditingSeller(null);
-      } else {
-        alert('Error al guardar los cambios');
-      }
+      setAllSellers(prev => prev.map(s =>
+        s.id === editingSeller.id ? { ...s, username: editSellerUsername.trim() } : s
+      ));
+      setEditSellerPassword('');
+      setEditingSeller(null);
     } catch (error) {
-      console.error('Error editing seller:', error);
-      alert('Error al guardar los cambios');
+      alert(error instanceof Error ? error.message : 'Error al guardar los cambios.');
     } finally {
       setIsSavingSeller(false);
     }
@@ -422,11 +406,11 @@ export function Layout() {
     if (!seller.id) return;
     if (!confirm(`¿Eliminar vendedor "${seller.username}"? Esta acción no se puede deshacer.`)) return;
 
-    const success = await deleteUser(seller.id);
-    if (success) {
+    try {
+      await deleteUser(seller.id);
       setAllSellers(prev => prev.filter(s => s.id !== seller.id));
-    } else {
-      alert('Error al eliminar el vendedor');
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Error al eliminar el vendedor.');
     }
   };
 
@@ -1242,18 +1226,27 @@ export function Layout() {
                       placeholder="admin1"
                       value={adminUsername}
                       onChange={(e) => setAdminUsername(e.target.value)}
+                      readOnly
+                      aria-describedby="adminUsernameHint"
                       disabled={isSavingSettings}
                       className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </div>
 
+                  <p id="adminUsernameHint" className="-mt-2 text-xs text-muted-foreground">El usuario del administrador no se puede cambiar porque identifica sus ventas.</p>
                   <div className="space-y-2">
-                    <Label htmlFor="adminPassword">Contraseña</Label>
+                    <Label htmlFor="currentAdminPassword">Contraseña actual (para cambiar credenciales)</Label>
+                    <Input id="currentAdminPassword" type="password" autoComplete="current-password"
+                      className="min-h-11" value={currentAdminPassword} onChange={e => setCurrentAdminPassword(e.target.value)}
+                      disabled={isSavingSettings} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="adminPassword">Nueva contraseña (opcional)</Label>
                     <div className="relative">
                       <input
                         id="adminPassword"
                         type={showAdminPassword ? "text" : "password"}
-                        placeholder="••••••••"
+                        autoComplete="new-password"
                         value={adminPassword}
                         onChange={(e) => setAdminPassword(e.target.value)}
                         disabled={isSavingSettings}
@@ -1274,6 +1267,48 @@ export function Layout() {
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Administradores adicionales */}
+              <div className="border border-amber-200 dark:border-amber-800 rounded-lg p-6 bg-amber-50 dark:bg-amber-950/30">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2">
+                    <Shield className="h-5 w-5 text-amber-700 dark:text-amber-300" />
+                    <h3 className="text-lg font-bold text-amber-950 dark:text-amber-100">Administradores</h3>
+                  </div>
+                  {!showAddAdminForm && (
+                    <Button type="button" className="min-h-11" onClick={() => setShowAddAdminForm(true)}>
+                      <Plus className="h-4 w-4" /> Agregar administrador
+                    </Button>
+                  )}
+                </div>
+                <p className="text-sm text-amber-900 dark:text-amber-200">
+                  Cada administrador ve sus propias ventas y las de los vendedores. Las ventas, la contabilidad y los cierres de otro administrador no se muestran en tu cuenta.
+                </p>
+                {showAddAdminForm && (
+                  <form onSubmit={handleAddAdmin} className="mt-4 space-y-3" aria-busy={isAddingAdmin}>
+                    <div className="space-y-2">
+                      <Label htmlFor="newAdminUsername">Usuario del nuevo administrador</Label>
+                      <Input id="newAdminUsername" className="min-h-11" autoComplete="off" value={newAdminUsername}
+                        onChange={e => setNewAdminUsername(e.target.value)} disabled={isAddingAdmin} required />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="newAdminPassword">Contraseña del nuevo administrador</Label>
+                      <Input id="newAdminPassword" type="password" className="min-h-11" autoComplete="new-password"
+                        value={newAdminPassword} onChange={e => setNewAdminPassword(e.target.value)} disabled={isAddingAdmin} required />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="newAdminOwnPassword">Tu contraseña ({currentUser?.username}) para confirmar</Label>
+                      <Input id="newAdminOwnPassword" type="password" className="min-h-11" autoComplete="current-password"
+                        value={newAdminOwnPassword} onChange={e => setNewAdminOwnPassword(e.target.value)} disabled={isAddingAdmin} required />
+                    </div>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button type="button" variant="outline" className="min-h-11" disabled={isAddingAdmin}
+                        onClick={() => { setShowAddAdminForm(false); setNewAdminPassword(''); setNewAdminOwnPassword(''); }}>Cancelar</Button>
+                      <Button type="submit" className="min-h-11" disabled={isAddingAdmin}>{isAddingAdmin ? 'Creando…' : 'Crear administrador'}</Button>
+                    </div>
+                  </form>
+                )}
               </div>
 
               {/* Sección de Vendedores (multi-seller) */}
@@ -1319,7 +1354,9 @@ export function Layout() {
                                 type={showEditSellerPassword ? "text" : "password"}
                                 value={editSellerPassword}
                                 onChange={e => setEditSellerPassword(e.target.value)}
-                                placeholder="Contraseña"
+                                placeholder="Nueva contraseña (opcional)"
+                                aria-label="Nueva contraseña del vendedor, opcional"
+                                autoComplete="new-password"
                                 className="flex h-8 w-full rounded-md border border-input bg-background px-3 py-1 text-sm pr-8 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                               />
                               <button
@@ -1362,7 +1399,7 @@ export function Layout() {
                               onClick={() => {
                                 setEditingSeller(seller);
                                 setEditSellerUsername(seller.username);
-                                setEditSellerPassword(seller.password);
+                                setEditSellerPassword('');
                                 setShowEditSellerPassword(false);
                                 setShowAddSellerForm(false);
                               }}
@@ -1935,7 +1972,7 @@ function DevPanelInvoicesTab({ session, onDelete }: any) {
 
       if (error) throw error;
 
-      setInvoices(data || []);
+      setInvoices(await scopeInvoices(data || []));
     } catch (error) {
       console.error('Error loading invoices:', error);
     } finally {

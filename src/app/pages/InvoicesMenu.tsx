@@ -1,10 +1,10 @@
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { Receipt, CreditCard, TrendingUp, DollarSign, Calendar, FileText, Clock, CheckCircle, Eye, Loader2, Banknote, ArrowRightLeft, RotateCcw, AlertTriangle, X, Trash2, Smartphone, Printer, Search, Filter, Download, FileBarChart2, Undo2, ChevronLeft, ChevronRight, Edit, Minus, FileX, History, RefreshCw, Package, ArrowLeftRight, FolderOpen } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { useEffect, useState } from 'react';
-import { getInvoicesByDate, getPendingCreditInvoices, getPendingConfirmationInvoices, getColombiaDate, extractColombiaDate, extractColombiaDateTime, canCreateInvoice, type Invoice, type HistoryMovement, type HistoryMovementProduct, getAllProducts, getAllInvoices, deleteInvoice, supabase, getCreditPaymentsByInvoice, getCreditPayments, type CreditPayment, getCurrentUser, getCurrentCompany, getExchanges, getReturns, updateInvoice, updateProduct, addCreditNote, getCreditNotes, getCreditNotesByInvoice, type CreditNote, type CreditNoteItem, addCreditPayment, addMovement, addHistoryMovement, getDepartments, type Department, logActivity } from '../lib/supabase';
+import { getInvoicesByDate, scopeInvoices, getPendingCreditInvoices, getPendingConfirmationInvoices, getColombiaDate, extractColombiaDate, extractColombiaDateTime, canCreateInvoice, type Invoice, type HistoryMovement, type HistoryMovementProduct, getAllProducts, getAllInvoices, deleteInvoice, supabase, getCreditPaymentsByInvoice, getCreditPayments, type CreditPayment, getCurrentUser, getCurrentCompany, getExchanges, getReturns, updateInvoice, updateProduct, addCreditNote, getCreditNotes, getCreditNotesByInvoice, type CreditNote, type CreditNoteItem, addCreditPayment, addMovement, addHistoryMovement, getDepartments, type Department, logActivity } from '../lib/supabase';
 import { formatCOP } from '../lib/currency';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../components/ui/dialog';
@@ -19,13 +19,10 @@ import { printPDFInvoice, generatePDFBlob } from '../lib/pdf-printer';
 import { isPrintingAvailable } from '../lib/platform-detector';
 import { revertInvoice, canRevertInvoice, getRevertTimeRemaining } from '../lib/revert-invoice';
 import { Star } from 'lucide-react';
-import { loadVipLedger, summarizeVip } from '../lib/vip-accounting';
 
 export function InvoicesMenu() {
   const navigate = useNavigate();
   const currentUser = getCurrentUser();
-  const [vipSummary, setVipSummary] = useState<ReturnType<typeof summarizeVip> | null>(null);
-  const [vipError, setVipError] = useState(false);
   const [lineFilter, setLineFilter] = useState<'all' | 'general' | 'vip'>('all');
   const [stats, setStats] = useState({
     regularToday: 0,
@@ -55,12 +52,6 @@ export function InvoicesMenu() {
   const [todayInvoices, setTodayInvoices] = useState<Invoice[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [showVipModal, setShowVipModal] = useState(false);
-  const [showVipInvoicesModal, setShowVipInvoicesModal] = useState(false);
-  const [vipInvoices, setVipInvoices] = useState<any[]>([]);
-  const [vipInvoicesLoading, setVipInvoicesLoading] = useState(false);
-  const [vipInvoicesError, setVipInvoicesError] = useState(false);
-  const [vipInvoiceSearch, setVipInvoiceSearch] = useState('');
   const [showPendingModal, setShowPendingModal] = useState(false);
   const [pendingInvoices, setPendingInvoices] = useState<Invoice[]>([]);
   const [pendingCosts, setPendingCosts] = useState<Record<string, number>>({});
@@ -329,35 +320,12 @@ export function InvoicesMenu() {
       query = query.order(orderCol, { ascending }).limit(500);
 
       const { data } = await query;
-      setDbSearchResults(applyClientPaymentFilter(data || [], payment));
+      setDbSearchResults(applyClientPaymentFilter(await scopeInvoices(data || []), payment));
     } catch (e) {
       console.error('Error en filtrado:', e);
       setDbSearchResults([]);
     } finally {
       setIsSearching(false);
-    }
-  };
-
-  const openVipInvoices = async () => {
-    setShowVipModal(false);
-    setVipInvoiceSearch('');
-    setShowVipInvoicesModal(true);
-    setVipInvoicesLoading(true);
-    setVipInvoicesError(false);
-    try {
-      let query = supabase.from('invoices').select('*')
-        .eq('company', getCurrentCompany()).eq('is_vip', true)
-        .order('date', { ascending: false }).limit(500);
-      if (currentUser?.role === 'seller') query = query.eq('attended_by', currentUser.username);
-      const { data, error } = await query;
-      if (error) throw error;
-      setVipInvoices(data || []);
-    } catch (e) {
-      console.error('Error cargando facturas VIP:', e);
-      setVipInvoices([]);
-      setVipInvoicesError(true);
-    } finally {
-      setVipInvoicesLoading(false);
     }
   };
 
@@ -373,10 +341,6 @@ export function InvoicesMenu() {
 
   const loadStats = async () => {
     setLoading(true);
-    setVipError(false);
-    loadVipLedger(currentUser?.role === 'seller' ? currentUser.username : undefined)
-      .then(ledger => setVipSummary(summarizeVip(ledger)))
-      .catch(() => { setVipError(true); setVipSummary(null); });
     try {
       const todayStr = getColombiaDate();
       const [allTodayInvoices, pendingCredits, pendingConfirmations, products, exchanges, creditPayments, creditNotes, returns, depts] = await Promise.all([
@@ -1601,11 +1565,11 @@ export function InvoicesMenu() {
             </CardHeader>
             <CardContent>
               <Button
+                asChild
                 variant="outline"
                 className="min-h-11 w-full border-amber-700 bg-transparent text-inherit hover:bg-amber-200 dark:hover:bg-amber-900"
-                onClick={() => setShowVipModal(true)}
               >
-                Ver contabilidad VIP
+                <Link to="/sistema/facturacion/contabilidad-vip">Ver contabilidad VIP</Link>
               </Button>
             </CardContent>
           </Card>
@@ -2300,7 +2264,7 @@ export function InvoicesMenu() {
                                     <FileX className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                                   </Button>
                                 )}
-                                {currentUser?.role === 'admin' && invoice.status !== 'pending_confirmation' && invoice.status !== 'anulada' && canRevertInvoice(invoice.created_at || '') && (
+                                {currentUser?.role === 'admin' && !invoice.is_vip && invoice.status !== 'pending_confirmation' && invoice.status !== 'anulada' && canRevertInvoice(invoice.created_at || '') && (
                                   <Button
                                     variant="ghost"
                                     size="sm"
@@ -2368,115 +2332,6 @@ export function InvoicesMenu() {
       </div>
 
       {/* Modal de Facturas Pendientes */}
-      <Dialog open={showVipModal} onOpenChange={setShowVipModal}>
-        <DialogContent className="max-w-md max-h-[80vh] overflow-y-auto bg-white dark:bg-zinc-950">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Star className="h-5 w-5 fill-current" aria-hidden="true" />Contabilidad VIP</DialogTitle>
-            <DialogDescription>Histórico · contabilidad independiente</DialogDescription>
-          </DialogHeader>
-            <div className="space-y-4" aria-live="polite">
-              <div className="-mx-6 -mt-2 h-1.5 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500" aria-hidden="true" />
-              {vipError ? (
-                <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">No se pudo consultar VIP. Verifica la migración SQL antes de facturar.</p>
-              ) : !vipSummary ? (
-                <p className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" />Cargando contabilidad VIP…</p>
-              ) : (
-                <>
-                  <div className="rounded-xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-4 shadow-sm dark:border-emerald-800 dark:from-emerald-950/40 dark:to-zinc-950">
-                    <div className="flex items-center gap-3">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300"><TrendingUp className="h-5 w-5" aria-hidden="true" /></span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium uppercase tracking-wide text-emerald-700 dark:text-emerald-400">Ingresos totales netos</p>
-                        <p className="break-words text-2xl font-bold text-emerald-600 dark:text-emerald-400">{formatCOP(vipSummary.revenue)}</p>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-violet-200 bg-gradient-to-br from-violet-50 to-white p-4 shadow-sm dark:border-violet-800 dark:from-violet-950/40 dark:to-zinc-950">
-                    <div className="flex items-center gap-3">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-100 text-violet-700 dark:bg-violet-900 dark:text-violet-300"><DollarSign className="h-5 w-5" aria-hidden="true" /></span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium uppercase tracking-wide text-violet-700 dark:text-violet-400">Ganancia bruta</p>
-                        <p className={`break-words text-2xl font-bold ${vipSummary.profit === null ? 'text-zinc-500' : 'text-violet-600 dark:text-violet-400'}`}>
-                          {vipSummary.profit === null ? 'No disponible' : formatCOP(vipSummary.profit)}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-sky-200 bg-gradient-to-br from-sky-50 to-white p-4 shadow-sm dark:border-sky-800 dark:from-sky-950/40 dark:to-zinc-950">
-                    <div className="flex items-center gap-3">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-sky-100 text-sky-700 dark:bg-sky-900 dark:text-sky-300"><Banknote className="h-5 w-5" aria-hidden="true" /></span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium uppercase tracking-wide text-sky-700 dark:text-sky-400">Efectivo neto VIP</p>
-                        <p className="break-words text-2xl font-bold text-sky-600 dark:text-sky-400">{formatCOP(vipSummary.cash)}</p>
-                      </div>
-                    </div>
-                  </div>
-                  {vipSummary.missingCosts > 0 && (
-                    <p className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                      Costo histórico no disponible en {vipSummary.missingCosts} documento(s). No se estima con costos actuales.
-                    </p>
-                  )}
-                  <p className="text-xs text-zinc-600 dark:text-zinc-400">Ventas sin impuestos, ajustadas por devoluciones y cambios. Incluye crédito; no equivale a cobros.</p>
-                </>
-              )}
-              <Button
-                className="min-h-11 w-full bg-amber-500 font-semibold text-zinc-950 hover:bg-amber-400"
-                onClick={() => {
-                  if (vipError) { loadStats(); return; }
-                  openVipInvoices();
-                }}
-              >
-                <Star className="mr-2 h-4 w-4 fill-current" aria-hidden="true" />
-                {vipError ? 'Reintentar consulta' : 'Ver facturas VIP'}
-              </Button>
-            </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={showVipInvoicesModal} onOpenChange={setShowVipInvoicesModal}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col bg-white dark:bg-zinc-950">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Star className="h-5 w-5 fill-amber-500 text-amber-500" aria-hidden="true" />Facturas VIP</DialogTitle>
-            <DialogDescription>{vipInvoicesLoading ? 'Cargando…' : `${vipInvoices.length} factura(s) de la línea VIP`}</DialogDescription>
-          </DialogHeader>
-          <div className="h-1 rounded bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500" aria-hidden="true" />
-          <Input
-            placeholder="Buscar por número o cliente…"
-            value={vipInvoiceSearch}
-            onChange={e => setVipInvoiceSearch(e.target.value)}
-          />
-          <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-            {vipInvoicesLoading ? (
-              <p className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" />Cargando facturas VIP…</p>
-            ) : vipInvoicesError ? (
-              <div className="space-y-2">
-                <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">No se pudieron cargar las facturas VIP.</p>
-                <Button variant="outline" onClick={openVipInvoices}>Reintentar</Button>
-              </div>
-            ) : (() => {
-              const term = vipInvoiceSearch.trim().toLowerCase();
-              const list = vipInvoices.filter(inv => !term || String(inv.number).toLowerCase().includes(term) || (inv.customer_name || '').toLowerCase().includes(term));
-              if (list.length === 0) return <p className="py-8 text-center text-sm text-zinc-600 dark:text-zinc-400">No hay facturas VIP para mostrar.</p>;
-              return list.map(inv => (
-                <div key={inv.id} className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50 to-white p-3 shadow-sm dark:border-amber-900 dark:from-amber-950/30 dark:to-zinc-950">
-                  <div className="min-w-0">
-                    <p className="flex items-center gap-2 font-semibold text-zinc-900 dark:text-zinc-100">
-                      <Star className="h-4 w-4 shrink-0 fill-amber-500 text-amber-500" aria-hidden="true" />#{inv.number}
-                      {inv.is_credit && <Badge variant="outline" className="border-blue-200 bg-blue-50 text-xs text-blue-700 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-400">Crédito</Badge>}
-                      {inv.status === 'anulada' && <Badge variant="outline" className="border-red-200 bg-red-50 text-xs text-red-700">Anulada</Badge>}
-                    </p>
-                    <p className="truncate text-sm text-zinc-700 dark:text-zinc-300">{inv.customer_name || 'Sin cliente'}</p>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">{inv.date ? new Date(inv.date).toLocaleString('es-CO') : ''}</p>
-                  </div>
-                  <p className="shrink-0 text-lg font-bold text-emerald-600 dark:text-emerald-400">{formatCOP(inv.total || 0)}</p>
-                </div>
-              ));
-            })()}
-          </div>
-        </DialogContent>
-      </Dialog>
-
       <Dialog open={showPendingModal} onOpenChange={setShowPendingModal}>
         <DialogContent className="max-w-5xl max-h-[80vh] overflow-y-auto bg-white dark:bg-zinc-950">
           <DialogHeader>
@@ -4015,7 +3870,8 @@ export function InvoicesMenu() {
                           .ilike('number', loadInvoiceNumber.trim())
                           .limit(1)
                           .single();
-                        if (data) setLoadInvoiceResult(data);
+                        const [visible] = data ? await scopeInvoices([data]) : [];
+                        if (visible) setLoadInvoiceResult(visible);
                         else setLoadInvoiceError('No se encontró ninguna factura con ese número.');
                       } catch {
                         setLoadInvoiceError('No se encontró ninguna factura con ese número.');
@@ -4043,7 +3899,8 @@ export function InvoicesMenu() {
                       .ilike('number', loadInvoiceNumber.trim())
                       .limit(1)
                       .single();
-                    if (data) setLoadInvoiceResult(data);
+                    const [visible] = data ? await scopeInvoices([data]) : [];
+                        if (visible) setLoadInvoiceResult(visible);
                     else setLoadInvoiceError('No se encontró ninguna factura con ese número.');
                   } catch {
                     setLoadInvoiceError('No se encontró ninguna factura con ese número.');

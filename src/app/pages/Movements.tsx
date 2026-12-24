@@ -20,6 +20,7 @@ import {
   Loader2,
   FileText,
   FileSpreadsheet,
+  Star,
 } from "lucide-react";
 import { useTaskQueue } from "../contexts/TaskQueueContext";
 import {
@@ -104,6 +105,7 @@ export default function Movements() {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
+  const [movementLine, setMovementLine] = useState<"general" | "vip">("general");
   const [movementItems, setMovementItems] = useState<MovementItem[]>([]);
   const [receiptDialogOpen, setReceiptDialogOpen] = useState(false);
   const [completedMovement, setCompletedMovement] = useState<any>(null);
@@ -234,7 +236,7 @@ export default function Movements() {
   };
 
   const loadProducts = async (searchTerm: string) => {
-    const data = await searchProductsForInvoice(searchTerm);
+    const data = await searchProductsForInvoice(searchTerm, movementLine === "vip");
     setProducts(data);
   };
 
@@ -564,7 +566,7 @@ export default function Movements() {
         taskId,
         movementItems,
         formData.type,
-        formData.reason,
+        movementLine === "vip" ? `[Línea VIP] ${formData.reason}`.trim() : formData.reason,
         reference,
         user?.username || "Usuario"
       );
@@ -582,6 +584,7 @@ export default function Movements() {
       setProductSearchTerm("");
       setProductSortFilter("price-desc");
       setSelectedProduct(null);
+      setMovementLine("general");
       setIsSubmitting(false);
 
     } catch (error) {
@@ -2619,6 +2622,43 @@ export default function Movements() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 py-4">
               {/* Columna izquierda - Formulario */}
               <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label>Línea contable</Label>
+                  <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Línea contable">
+                    {([["general", "General"], ["vip", "Línea VIP"]] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        role="radio"
+                        aria-checked={movementLine === val}
+                        onClick={() => {
+                          if (movementLine === val) return;
+                          if (movementItems.length > 0 && !window.confirm("Al cambiar de línea se quitarán los productos agregados. ¿Continuar?")) return;
+                          setMovementLine(val);
+                          setMovementItems([]);
+                          setSelectedProduct(null);
+                          setProducts([]);
+                          setProductSearchTerm("");
+                          setFormData({ ...formData, productId: "", quantity: "1", newCost: "" });
+                        }}
+                        className={`min-h-11 rounded-lg border px-3 text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${
+                          movementLine === val
+                            ? val === "vip"
+                              ? "border-amber-500 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                              : "border-primary bg-primary/10 text-foreground"
+                            : "border-border bg-background text-muted-foreground hover:bg-muted"
+                        }`}
+                      >
+                        {val === "vip" && <Star className="h-4 w-4 fill-current" aria-hidden="true" />}
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {movementLine === "vip" && (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">Solo se mostrarán productos de la Línea VIP. Entradas y salidas afectan únicamente su inventario.</p>
+                  )}
+                </div>
+
                 <div className="space-y-2">
                   <Label htmlFor="type">Tipo de Movimiento</Label>
                   <Select

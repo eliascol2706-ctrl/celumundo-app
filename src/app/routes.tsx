@@ -12,6 +12,7 @@ import { ProductConsultation } from './pages/ProductConsultation';
 // Lazy loading para componentes pesados
 const Products = React.lazy(() => import('./pages/Products').then(m => ({ default: m.Products })));
 const InvoicesMenu = React.lazy(() => import('./pages/InvoicesMenu').then(m => ({ default: m.InvoicesMenu })));
+const VipAccounting = React.lazy(() => import('./pages/VipAccounting').then(m => ({ default: m.VipAccounting })));
 const NewInvoice = React.lazy(() => import('./pages/NewInvoice').then(m => ({ default: m.NewInvoice })));
 const FinancialManagement = React.lazy(() => import('./pages/FinancialManagement').then(m => ({ default: m.FinancialManagement })));
 const FinancialClosures = React.lazy(() => import('./pages/FinancialClosures').then(m => ({ default: m.FinancialClosures })));
@@ -159,6 +160,16 @@ export const router = createBrowserRouter([
           <ProtectedRoute allowedRoles={['admin', 'seller']}>
             <SuspenseWrapper>
               <InvoicesMenu />
+            </SuspenseWrapper>
+          </ProtectedRoute>
+        )
+      },
+      {
+        path: 'facturacion/contabilidad-vip',
+        element: (
+          <ProtectedRoute allowedRoles={['admin', 'seller']}>
+            <SuspenseWrapper>
+              <VipAccounting />
             </SuspenseWrapper>
           </ProtectedRoute>
         )

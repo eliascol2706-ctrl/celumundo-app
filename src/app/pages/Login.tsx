@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { LogIn, Building2, ArrowLeft } from 'lucide-react';
-import { saveSession, type User, type Session, authenticateUser } from '../lib/supabase';
+import { saveSession, authenticateUser } from '../lib/supabase';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -21,13 +21,10 @@ export function Login() {
     setIsLoading(true);
 
     try {
-      const user = await authenticateUser(username, password, company);
+      const session = await authenticateUser(username, password, company);
 
-      if (user) {
-        const session: Session = {
-          user,
-          company,
-        };
+      if (session) {
+        const { user } = session;
         saveSession(session);
 
         // Marcar que acaba de iniciar sesión para mostrar splash
@@ -49,9 +46,9 @@ export function Login() {
         toast.error('Usuario o contraseña incorrectos para esta empresa');
       }
     } catch (error) {
-      console.error('Login error:', error);
-      toast.error('Error al iniciar sesión. Verifica tu conexión.');
+      toast.error(error instanceof Error ? error.message : 'Error al iniciar sesión. Verifica tu conexión.');
     } finally {
+      setPassword('');
       setIsLoading(false);
     }
   };

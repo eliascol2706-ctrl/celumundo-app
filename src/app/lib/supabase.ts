@@ -190,6 +190,7 @@ export interface Expense {
   supplier: string;
   reference: string;
   status: 'pending' | 'paid';
+  created_by?: string; // Administrador o vendedor que registró el gasto
   created_at?: string;
   updated_at?: string;
 }
@@ -274,7 +275,6 @@ export interface FinancialClosure {
 export interface User {
   id?: string;
   username: string;
-  password: string;
   role: 'admin' | 'seller';
   company?: 'celumundo' | 'repuestos';
 }
@@ -358,6 +358,8 @@ export interface Warranty {
 export interface Session {
   user: User;
   company: 'celumundo' | 'repuestos';
+  token: string;
+  expiresAt: string;
 }
 
 export interface PublicCatalog {
@@ -386,119 +388,61 @@ export type CatalogItem = PublicCatalog;
 // GESTIÓN DE USUARIOS
 // ============================================
 
-export const getUsersFromDB = async (company: 'celumundo' | 'repuestos'): Promise<User[]> => {
-  const { data, error } = await supabase
-    .from('users')
-    .select('*')
-    .eq('company', company);
-  
-  if (error) {
-    console.error('Error fetching users:', error);
-    return [];
-  }
-  return data || [];
+const accountErrors: Record<string, string> = {
+  forbidden: 'Se requiere una sesión de administrador vigente. Vuelve a iniciar sesión.',
+  invalid_password: 'La contraseña no es correcta.',
+  try_later: 'Demasiados intentos. Vuelve a intentarlo en 15 minutos.',
+  duplicate_username: 'El nombre de usuario ya existe en esta empresa.',
+  rename_blocked: 'El nombre de usuario de un administrador no se puede cambiar porque identifica sus ventas.',
+  invalid_input: 'Revisa el nombre de usuario y la contraseña.',
 };
 
 export const authenticateUser = async (
   username: string,
   password: string,
   company: 'celumundo' | 'repuestos'
-): Promise<User | null> => {
-  // Obtener el usuario por username y company
-  const { data: user, error } = await supabase
-    .from('users')
-    .select('*')
-    .eq('company', company)
-    .eq('username', username)
-    .maybeSingle();
-  
-  if (error) {
-    console.error('Error authenticating user:', error);
-    return null;
-  }
-
-  if (!user) {
-    return null;
-  }
-
-  // Verificar la contraseña directamente
-  if (password !== user.password) {
-    return null;
-  }
-
-  return user;
+): Promise<Session | null> => {
+  const { data, error } = await supabase.rpc('app_login', {
+    p_company: company, p_username: username, p_password: password,
+  });
+  if (error) throw new Error('No se pudo iniciar sesión. Verifica la conexión y la actualización de acceso en Supabase.');
+  if (data?.code === 'try_later') throw new Error(accountErrors.try_later);
+  if (data?.code !== 'ok') return null;
+  return { user: data.user, company, token: data.token, expiresAt: data.expiresAt };
 };
 
-export const updateUserCredentials = async (
-  userId: string,
-  updates: { username?: string; password?: string }
-): Promise<boolean> => {
-  const { error } = await supabase
-    .from('users')
-    .update(updates)
-    .eq('id', userId);
-  
-  if (error) {
-    console.error('Error updating user credentials:', error);
-    return false;
-  }
-  return true;
-};
-
-export const addUser = async (userData: {
-  username: string;
-  password: string;
-  role: 'admin' | 'seller';
-  company: 'celumundo' | 'repuestos';
-}): Promise<User | null> => {
-  const { data, error } = await supabase
-    .from('users')
-    .insert([userData])
-    .select()
-    .single();
-
-  if (error) {
-    console.error('Error adding user:', error);
-    return null;
-  }
+const manageUsers = async (action: 'list' | 'create' | 'create_admin' | 'update' | 'delete', params: {
+  p_target?: string; p_username?: string; p_password?: string; p_current_password?: string;
+} = {}) => {
+  const session = getSession();
+  if (!session) throw new Error(accountErrors.forbidden);
+  const { data, error } = await supabase.rpc('app_manage_users', { p_token: session.token, p_action: action, ...params });
+  if (error) throw new Error('No se pudo completar la gestión de usuarios.');
+  if (data?.code !== 'ok') throw new Error(accountErrors[data?.code] ?? 'No se pudo completar la gestión de usuarios.');
   return data;
 };
 
-export const deleteUser = async (userId: string): Promise<boolean> => {
-  const { error } = await supabase
-    .from('users')
-    .delete()
-    .eq('id', userId);
+export const getUsersFromDB = async (): Promise<User[]> => (await manageUsers('list')).users;
 
-  if (error) {
-    console.error('Error deleting user:', error);
-    return false;
-  }
-  return true;
+export const updateUserCredentials = async (
+  userId: string,
+  updates: { username: string; password?: string; currentPassword?: string }
+): Promise<void> => {
+  await manageUsers('update', { p_target: userId, p_username: updates.username, p_password: updates.password,
+    p_current_password: updates.currentPassword });
 };
 
-export const checkUsernameExists = async (
-  username: string,
-  company: 'celumundo' | 'repuestos',
-  excludeUserId?: string
-): Promise<boolean> => {
-  let query = supabase
-    .from('users')
-    .select('id')
-    .eq('company', company)
-    .eq('username', username);
-  
-  if (excludeUserId) {
-    query = query.neq('id', excludeUserId);
-  }
-  
-  const { data, error } = await query;
-  
-  if (error) {
-    console.error('Error checking username:', error);
-    return false;
-  }
-  return (data && data.length > 0);
+export const addUser = async ({ username, password }: { username: string; password: string }): Promise<User> =>
+  (await manageUsers('create', { p_username: username, p_password: password })).user;
+
+// Crear un administrador exige la contraseña del administrador que lo crea.
+export const addAdminUser = async (
+  { username, password, currentPassword }: { username: string; password: string; currentPassword: string }
+): Promise<User> =>
+  (await manageUsers('create_admin', { p_username: username, p_password: password, p_current_password: currentPassword })).user;
+
+export const deleteUser = async (userId: string): Promise<void> => {
+  await manageUsers('delete', { p_target: userId });
 };
 
 // ============================================
@@ -506,12 +450,21 @@ export const checkUsernameExists = async (
 // ============================================
 
 export const saveSession = (session: Session) => {
-  localStorage.setItem('app_session', JSON.stringify(session));
+  const { id, username, role, company } = session.user;
+  localStorage.setItem('app_session', JSON.stringify({ ...session, user: { id, username, role, company } }));
 };
 
 export const getSession = (): Session | null => {
   const data = localStorage.getItem('app_session');
-  return data ? JSON.parse(data) : null;
+  if (!data) return null;
+  try {
+    const session: Session = JSON.parse(data);
+    if (session?.user && /^[a-f0-9]{64}$/.test(session.token) && Date.parse(session.expiresAt) > Date.now()) return session;
+  } catch {
+    // Discard malformed or legacy sessions, which could contain a saved password.
+  }
+  localStorage.removeItem('app_session');
+  return null;
 };
 
 export const getCurrentCompany = (): 'celumundo' | 'repuestos' => {
@@ -525,7 +478,95 @@ export const getCurrentUser = (): User | null => {
 };
 
 export const logoutUser = () => {
+  const token = getSession()?.token;
   localStorage.removeItem('app_session');
+  if (token) void supabase.rpc('app_logout', { p_token: token }).then(() => {});
+};
+
+// ============================================
+// SEPARACIÓN ENTRE ADMINISTRADORES
+// ============================================
+// Cada administrador ve sus propias ventas y las de los vendedores, pero no las de otros
+// administradores. La propiedad se deduce de `attended_by` (y de los campos de autor de cada
+// documento). Los registros sin autor se consideran compartidos.
+// Nota: es un filtro de la aplicación; la base de datos sigue usando la clave pública.
+
+interface VisibilityScope {
+  hiddenOwners: Set<string>;
+  hiddenInvoiceIds: Set<string>;
+  unavailable: boolean;
+}
+
+const SCOPE_TTL_MS = 15_000;
+let scopeCache: { key: string; at: number; promise: Promise<VisibilityScope> } | null = null;
+
+export const invalidateVisibilityScope = () => { scopeCache = null; };
+
+const loadVisibilityScope = async (session: Session): Promise<VisibilityScope> => {
+  const scope: VisibilityScope = { hiddenOwners: new Set(), hiddenInvoiceIds: new Set(), unavailable: false };
+  try {
+    const { data, error } = await supabase.rpc('app_user_directory', { p_token: session.token });
+    if (error || data?.code !== 'ok') throw error ?? new Error('directory');
+    for (const entry of data.users as Array<{ username: string; role: string }>) {
+      if (entry.role === 'admin' && entry.username !== session.user.username) scope.hiddenOwners.add(entry.username);
+    }
+    if (scope.hiddenOwners.size === 0) return scope;
+    const owners = [...scope.hiddenOwners];
+    for (let page = 0; ; page++) {
+      const { data: rows, error: rowsError } = await supabase.from('invoices').select('id')
+        .eq('company', session.company).in('attended_by', owners).order('id')
+        .range(page * 1000, page * 1000 + 999);
+      if (rowsError) throw rowsError;
+      for (const row of rows || []) scope.hiddenInvoiceIds.add(String(row.id));
+      if (!rows || rows.length < 1000) break;
+    }
+  } catch (error) {
+    // Si no se puede determinar el alcance, no se muestra información de otros administradores.
+    console.error('[visibility] No se pudo cargar el alcance de visibilidad:', error);
+    scope.unavailable = true;
+  }
+  return scope;
+};
+
+export const getVisibilityScope = (): Promise<VisibilityScope> => {
+  const session = getSession();
+  const empty = { hiddenOwners: new Set<string>(), hiddenInvoiceIds: new Set<string>(), unavailable: false };
+  if (!session || session.user.role !== 'admin') return Promise.resolve(empty);
+  const key = `${session.company}:${session.token}`;
+  if (!scopeCache || scopeCache.key !== key || Date.now() - scopeCache.at > SCOPE_TTL_MS) {
+    scopeCache = { key, at: Date.now(), promise: loadVisibilityScope(session) };
+  }
+  return scopeCache.promise;
+};
+
+/** Facturas: oculta las atendidas por otros administradores. */
+export const scopeInvoices = async <T extends { attended_by?: string | null }>(rows: T[]): Promise<T[]> => {
+  const scope = await getVisibilityScope();
+  if (scope.unavailable) return [];
+  return rows.filter(row => !row.attended_by || !scope.hiddenOwners.has(row.attended_by));
+};
+
+/** Documentos ligados a una factura (devoluciones, cambios, abonos, notas crédito). */
+export const scopeDocuments = async <T extends { invoice_id?: string | null }>(
+  rows: T[], authorField: keyof T
+): Promise<T[]> => {
+  const scope = await getVisibilityScope();
+  if (scope.unavailable) return [];
+  return rows.filter(row => {
+    if (row.invoice_id) return !scope.hiddenInvoiceIds.has(String(row.invoice_id));
+    const author = row[authorField] as unknown as string | null | undefined;
+    return !author || !scope.hiddenOwners.has(author);
+  });
+};
+
+/** Registros que solo tienen autor (cierres, gastos). */
+export const scopeByAuthor = async <T>(rows: T[], authorField: keyof T): Promise<T[]> => {
+  const scope = await getVisibilityScope();
+  if (scope.unavailable) return [];
+  return rows.filter(row => {
+    const author = row[authorField] as unknown as string | null | undefined;
+    return !author || !scope.hiddenOwners.has(author);
+  });
 };
 
 // ============================================
@@ -750,7 +791,7 @@ export const searchProducts = async (filters: {
 };
 
 // NUEVA FUNCIÓN: Búsqueda de productos para selectores de facturas (sin límite estricto)
-export const searchProductsForInvoice = async (searchTerm: string): Promise<Product[]> => {
+export const searchProductsForInvoice = async (searchTerm: string, vip = false): Promise<Product[]> => {
   const company = getCurrentCompany();
 
   try {
@@ -758,7 +799,7 @@ export const searchProductsForInvoice = async (searchTerm: string): Promise<Prod
       .from('products')
       .select('*')
       .eq('company', company)
-      .eq('is_vip', false);
+      .eq('is_vip', vip);
 
     // Si hay término de búsqueda, aplicar filtros
     if (searchTerm && searchTerm.trim() !== '') {
@@ -812,7 +853,7 @@ export const searchInvoicesForExchange = async (searchTerm: string): Promise<Inv
       return [];
     }
 
-    return data || [];
+    return scopeInvoices(data || []);
   } catch (error) {
     console.error('Error searching invoices for exchange:', error);
     return [];
@@ -1368,7 +1409,7 @@ export const getInvoices = async (line: AccountingLine = 'general'): Promise<Inv
     }
   }
 
-  return allData;
+  return scopeInvoices(allData);
 };
 
 // Obtiene facturas de los últimos N meses (para módulos de análisis)
@@ -1387,7 +1428,7 @@ export const getInvoicesByMonthRange = async (monthsBack: number = 2): Promise<I
     console.error('Error fetching invoices by month range:', error);
     return [];
   }
-  return data || [];
+  return scopeInvoices(data || []);
 };
 
 // Obtiene facturas de un día específico (Colombia date YYYY-MM-DD)
@@ -1408,7 +1449,7 @@ export const getInvoicesByDate = async (dateStr: string, line: AccountingLine = 
     console.error('Error fetching invoices by date:', error);
     return [];
   }
-  return data || [];
+  return scopeInvoices(data || []);
 };
 
 // Obtiene facturas en estado pending_confirmation
@@ -1424,7 +1465,7 @@ export const getPendingConfirmationInvoices = async (line: AccountingLine = 'gen
     console.error('Error fetching pending confirmation invoices:', error);
     return [];
   }
-  return data || [];
+  return scopeInvoices(data || []);
 };
 
 // Obtiene solo créditos con saldo pendiente (para cartera)
@@ -1432,7 +1473,7 @@ export const getPendingCreditInvoices = async (): Promise<Invoice[]> => {
   const company = getCurrentCompany();
   const { data, error } = await supabase
     .from('general_invoices')
-    .select('id, number, customer_name, customer_document, customer_id, credit_balance, total, is_credit, status, date, due_date')
+    .select('id, number, attended_by, customer_name, customer_document, customer_id, credit_balance, total, is_credit, status, date, due_date')
     .eq('company', company)
     .eq('is_credit', true)
     .eq('status', 'pending');
@@ -1440,7 +1481,7 @@ export const getPendingCreditInvoices = async (): Promise<Invoice[]> => {
     console.error('Error fetching pending credit invoices:', error);
     return [];
   }
-  return (data || []) as any[];
+  return scopeInvoices((data || []) as any[]);
 };
 
 // NUEVA FUNCIÓN: Obtiene facturas de un cliente específico directamente de la base de datos
@@ -1460,7 +1501,7 @@ export const getInvoicesByCustomer = async (customerDocument: string, customerNa
   if (docError) {
     console.error('Error fetching customer invoices by document:', docError);
   } else if (byDoc && byDoc.length > 0) {
-    return byDoc;
+    return scopeInvoices(byDoc);
   }
 
   // Fallback: buscar por nombre si no se encontró por documento
@@ -1476,7 +1517,7 @@ export const getInvoicesByCustomer = async (customerDocument: string, customerNa
     if (nameError) {
       console.error('Error fetching customer invoices by name:', nameError);
     } else if (byName && byName.length > 0) {
-      return byName;
+      return scopeInvoices(byName);
     }
   }
 
@@ -1517,7 +1558,7 @@ export const getAllInvoices = async (line: AccountingLine = 'general'): Promise<
       }
     }
 
-    return allInvoices;
+    return scopeInvoices(allInvoices);
   } catch (error) {
     console.error('Error connecting to Supabase:', error);
     return allInvoices;
@@ -2243,7 +2284,7 @@ export const getExpenses = async (): Promise<Expense[]> => {
     console.error('Error fetching expenses:', error);
     return [];
   }
-  return data || [];
+  return scopeByAuthor((data || []) as Expense[], 'created_by');
 };
 
 export const addExpense = async (expense: Omit<Expense, 'id' | 'company' | 'created_at' | 'updated_at'>): Promise<Expense | null> => {
@@ -2259,6 +2300,7 @@ export const addExpense = async (expense: Omit<Expense, 'id' | 'company' | 'crea
     .insert([{
       ...expense,
       date: expenseDate,
+      created_by: getCurrentUser()?.username,
       company
     }])
     .select()
@@ -2338,7 +2380,7 @@ export const getDailyClosures = async (): Promise<DailyClosure[]> => {
     }
   }
 
-  return allData;
+  return scopeByAuthor(allData, 'closed_by');
 };
 
 export const addDailyClosure = async (closure: Omit<DailyClosure, 'id' | 'company' | 'created_at'>): Promise<DailyClosure | null> => {
@@ -2424,7 +2466,7 @@ export const getMonthlyClosures = async (): Promise<MonthlyClosure[]> => {
     }
   }
 
-  return allData;
+  return scopeByAuthor(allData, 'closed_by');
 };
 
 export const addMonthlyClosure = async (closure: Omit<MonthlyClosure, 'id' | 'company' | 'created_at'>): Promise<MonthlyClosure | null> => {
@@ -2459,7 +2501,7 @@ export const getFinancialClosures = async (): Promise<FinancialClosure[]> => {
     return [];
   }
 
-  return data || [];
+  return scopeByAuthor((data || []) as FinancialClosure[], 'closed_by');
 };
 
 // ============================================
@@ -2517,7 +2559,7 @@ export const getReturns = async (): Promise<Return[]> => {
       });
       return [];
     }
-    return data || [];
+    return scopeDocuments((data || []) as Return[], 'processed_by');
   } catch (error) {
     // Si es nuestro error personalizado, propagarlo
     if (error instanceof Error && error.message === 'TABLE_NOT_EXISTS') {
@@ -3083,7 +3125,7 @@ export const getCreditPayments = async (): Promise<CreditPayment[]> => {
     console.error('Error fetching credit payments:', error);
     return [];
   }
-  return data || [];
+  return scopeDocuments((data || []) as CreditPayment[], 'registered_by');
 };
 
 export const getCreditPaymentsByInvoice = async (invoiceId: string): Promise<CreditPayment[]> => {
@@ -3588,7 +3630,7 @@ export const getCreditNotes = async (): Promise<CreditNote[]> => {
     console.error('Error fetching credit_notes:', error);
     return [];
   }
-  return data || [];
+  return scopeDocuments((data || []) as CreditNote[], 'processed_by');
 };
 
 export const getCreditNotesByInvoice = async (invoiceId: string): Promise<CreditNote[]> => {
@@ -3630,7 +3672,7 @@ export const getCreditNotesByCustomer = async (customerDocument: string, line: A
     return noteDocument === normalizedDocument;
   });
 
-  return filtered;
+  return scopeDocuments(filtered as CreditNote[], 'processed_by');
 };
 
 export const getDebitNotesByCustomer = async (customerDocument: string): Promise<DebitNote[]> => {
@@ -3673,7 +3715,7 @@ export const getCreditNotesByDate = async (dateStr: string): Promise<CreditNote[
   }
 
   // Filtrar por fecha en Colombia (YYYY-MM-DD)
-  return (data || []).filter(cn => {
+  return (await scopeDocuments((data || []) as CreditNote[], 'processed_by')).filter(cn => {
     if (!cn.date) return false;
     const cnDate = extractColombiaDate(cn.date);
     return cnDate === dateStr;
@@ -3695,7 +3737,7 @@ export const getCreditNotesByMonth = async (monthStr: string): Promise<CreditNot
   }
 
   // Filtrar por mes (YYYY-MM)
-  return (data || []).filter(cn => {
+  return (await scopeDocuments((data || []) as CreditNote[], 'processed_by')).filter(cn => {
     if (!cn.date) return false;
     const cnDate = extractColombiaDate(cn.date);
     return cnDate.substring(0, 7) === monthStr;
@@ -3845,7 +3887,7 @@ export const getExchanges = async (): Promise<Exchange[]> => {
       console.error('Error fetching exchanges:', error);
       return [];
     }
-    return data || [];
+    return scopeDocuments((data || []) as Exchange[], 'registered_by');
   } catch (error) {
     console.error('Error fetching exchanges:', error);
     return [];

@@ -46,6 +46,10 @@ export const revertInvoice = async (invoiceId: string): Promise<RevertInvoiceRes
       return { success: false, message: 'Factura no encontrada' };
     }
 
+    if (invoice.is_vip) {
+      return { success: false, message: 'Las facturas VIP se anulan desde Contabilidad VIP.' };
+    }
+
     // 2. Verificar que la factura no esté en confirmación
     if (invoice.status === 'pending_confirmation') {
       return { success: false, message: 'No se pueden revertir facturas en confirmación' };

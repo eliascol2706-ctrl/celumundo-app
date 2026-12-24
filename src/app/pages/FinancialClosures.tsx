@@ -39,7 +39,7 @@ import { Badge } from '../components/ui/badge';
 import { toast } from 'sonner';
 import { formatCOP } from '../lib/currency';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LineChart, Line } from 'recharts';
-import { supabase } from '../lib/supabase';
+import { supabase, scopeByAuthor } from '../lib/supabase';
 
 interface FinancialClosure {
   id: string;
@@ -125,7 +125,7 @@ export function FinancialClosures() {
         .order('closure_timestamp', { ascending: false });
 
       if (error) throw error;
-      return data || [];
+      return scopeByAuthor((data || []) as any[], 'closed_by');
     } catch (error) {
       console.error('Error loading closures:', error);
       return [];
